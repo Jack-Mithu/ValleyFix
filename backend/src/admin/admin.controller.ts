@@ -13,7 +13,6 @@ import {
   UseGuards,
   ForbiddenException,
 } from '@nestjs/common';
-import { createReadStream } from 'node:fs';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { RolesGuard } from '../auth/roles.guard.js';
 import { ADMIN_ROLES, Role, Roles } from '../auth/roles.js';
@@ -111,7 +110,7 @@ export class AdminController {
     }
 
     const file = await this.admin.technicianFile(userId, kind);
-    return new StreamableFile(createReadStream(file.path), {
+    return new StreamableFile(file.stream, {
       type: file.contentType,
       disposition: 'inline',
     });

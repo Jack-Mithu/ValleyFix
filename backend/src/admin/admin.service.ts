@@ -7,7 +7,6 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
-import { access } from 'node:fs/promises';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { UploadsService } from '../uploads/uploads.service.js';
 import { MailService } from '../mail/mail.service.js';
@@ -341,30 +340,12 @@ export class AdminService {
     return updated;
   }
 
-  /** Absolute path + content type of a technician's ID document or profile photo. */
+  /** A technician's ID document or profile photo, ready to stream (local disk or cloud). */
   async technicianFile(userId: number, kind: 'identity' | 'profile') {
     const profile = await this.findTechnicianByUserId(userId);
     const stored = kind === 'identity' ? profile.id_Proof : profile.profilePic;
     if (!stored) throw new NotFoundException('File not found.');
-
-    const path = this.uploads.resolveTechnicianFile(stored);
-    try {
-      await access(path);
-    } catch {
-      throw new NotFoundException('File not found.');
-    }
-
-    const extension = stored.slice(stored.lastIndexOf('.')).toLowerCase();
-    const contentType =
-      {
-        '.pdf': 'application/pdf',
-        '.png': 'image/png',
-        '.jpg': 'image/jpeg',
-        '.jpeg': 'image/jpeg',
-        '.webp': 'image/webp',
-      }[extension] ?? 'application/octet-stream';
-
-    return { path, contentType };
+    return this.uploads.open(stored);
   }
 
   // ---------- Sub admins ----------

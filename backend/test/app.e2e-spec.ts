@@ -27,6 +27,18 @@ describe('AppController (e2e)', () => {
     return request(app.getHttpServer()).get('/auth/me').expect(401);
   });
 
+  it('/health (GET) reports the API and database are up', () => {
+    return request(app.getHttpServer())
+      .get('/health')
+      .expect(200)
+      .expect({ status: 'ok', database: 'ok' });
+  });
+
+  it('/catalog/services (GET) returns the seeded services', async () => {
+    const response = await request(app.getHttpServer()).get('/catalog/services').expect(200);
+    expect(response.body.length).toBeGreaterThan(0);
+  });
+
   afterEach(async () => {
     await app.close();
   });

@@ -1,5 +1,4 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { access } from 'node:fs/promises';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { UploadsService } from '../uploads/uploads.service.js';
 import type { Prisma } from '../generated/prisma/client.js';
@@ -73,21 +72,9 @@ export class CatalogService {
       where: { id, ...PUBLIC_TECHNICIAN },
       select: { profilePic: true },
     });
-    if (!tech?.profilePic) throw new NotFoundException('Photo not found.');
-
-    const path = this.uploads.resolveTechnicianFile(tech.profilePic);
-    try {
-      await access(path);
-    } catch {
-      throw new NotFoundException('Photo not found.');
-    }
-
-    const ext = tech.profilePic.slice(tech.profilePic.lastIndexOf('.')).toLowerCase();
-    const contentType =
-      { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' }[ext];
-    if (!contentType) throw new NotFoundException('Photo not found.');
-
-    return { path, contentType };
+    // Only ever a profile photo: never fall through to an ID document.
+    if (!tech?.profilePic?.startsWith('profiles/')) throw new NotFoundException('Photo not found.');
+    return this.uploads.open(tech.profilePic);
   }
 
   async services() {

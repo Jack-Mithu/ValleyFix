@@ -13,6 +13,8 @@ import {
 
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
 
+import { Throttle } from '@nestjs/throttler';
+
 import { AuthService } from './auth.service.js';
 
 import { RegisterDto } from './dto/register.dto.js';
@@ -36,12 +38,16 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   // CUSTOMER REGISTRATION — keep existing functionality
+  // Stops mass fake sign-ups: 5 per 10 minutes per IP.
+  @Throttle({ default: { limit: 5, ttl: 10 * 60_000 } })
   @Post('register')
   register(@Body() registerDto: RegisterDto) {
     return this.authService.register(registerDto);
   }
 
   // CUSTOMER AND TECHNICIAN LOGIN — keep existing functionality
+  // Slows down password guessing: 10 attempts per minute per IP.
+  @Throttle({ default: { limit: 10, ttl: 1 * 60_000 } })
   @Post('login')
   login(@Body() loginDto: LoginDto) {
     return this.authService.login(loginDto);
@@ -55,12 +61,16 @@ export class AuthController {
   }
 
   // FORGOT / RESET PASSWORD — public; same reply whether or not the email exists
+  // Stops inbox flooding and probing: 5 per 15 minutes per IP.
+  @Throttle({ default: { limit: 5, ttl: 15 * 60_000 } })
   @Post('forgot-password')
   @HttpCode(200)
   forgotPassword(@Body() dto: ForgotPasswordDto) {
     return this.authService.forgotPassword(dto.email);
   }
 
+  // Stops guessing reset tokens: 10 per 15 minutes per IP.
+  @Throttle({ default: { limit: 10, ttl: 15 * 60_000 } })
   @Post('reset-password')
   @HttpCode(200)
   resetPassword(@Body() dto: ResetPasswordDto) {
@@ -78,6 +88,8 @@ export class AuthController {
   }
 
   // TECHNICIAN REGISTRATION — multipart/form-data
+  // Stops mass fake applications (with uploads): 5 per 10 minutes per IP.
+  @Throttle({ default: { limit: 5, ttl: 10 * 60_000 } })
   @Post('register/technician')
   @UseInterceptors(
     FileFieldsInterceptor(

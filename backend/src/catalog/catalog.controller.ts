@@ -1,5 +1,4 @@
 import { Controller, Get, Header, Param, ParseIntPipe, Query, StreamableFile } from '@nestjs/common';
-import { createReadStream } from 'node:fs';
 import { CatalogService } from './catalog.service.js';
 import { TechniciansQueryDto } from './dto/catalog.dto.js';
 
@@ -28,6 +27,6 @@ export class CatalogController {
   @Header('X-Content-Type-Options', 'nosniff')
   async technicianPhoto(@Param('id', ParseIntPipe) id: number) {
     const photo = await this.catalog.technicianPhoto(id);
-    return new StreamableFile(createReadStream(photo.path), { type: photo.contentType });
+    return new StreamableFile(photo.stream, { type: photo.contentType });
   }
 }

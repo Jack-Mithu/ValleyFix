@@ -3,8 +3,10 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { Interval } from '@nestjs/schedule';
 import { randomInt } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { Role } from '../auth/roles.js';
@@ -140,10 +142,31 @@ function worksAt(tech: TechnicianSchedule, start: Date, end: Date) {
 
 @Injectable()
 export class BookingsService {
+  private readonly logger = new Logger(BookingsService.name);
+  private expiring = false;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly mail: MailService,
   ) {}
+
+  /**
+   * Every 5 minutes: cancel requests nobody accepted before their start time
+   * and email those customers, even if nobody opens a page in the meantime.
+   * (Listing bookings still expires them too, so nothing waits on this job.)
+   */
+  @Interval('expire-stale-requests', 5 * 60_000)
+  async expireStaleRequestsJob() {
+    if (this.expiring) return; // the previous run is still going
+    this.expiring = true;
+    try {
+      await this.expireStaleRequests();
+    } catch (error) {
+      this.logger.error(`Expiring stale requests failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.expiring = false;
+    }
+  }
 
   // =========================================================================
   // Helpers

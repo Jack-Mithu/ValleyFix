@@ -1,114 +1,111 @@
-import {
-  BadRequestException,
-  Injectable,
-} from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { basename, extname, resolve } from 'node:path';
+import type { Readable } from 'node:stream';
+import { LocalStorage, S3Storage, type FileStorage } from './storage.js';
 
 export type TechnicianUploadType = 'identity' | 'profile';
 
+const CONTENT_TYPES: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+};
+
+const RULES: Record<TechnicianUploadType, { folder: string; extensions: string[]; maxBytes: number; tooBig: string }> = {
+  identity: {
+    folder: 'identity',
+    extensions: ['.pdf', '.jpg', '.jpeg', '.png'],
+    maxBytes: 5 * 1024 * 1024,
+    tooBig: 'Identity documents must be 5 MB or smaller.',
+  },
+  profile: {
+    folder: 'profiles',
+    extensions: ['.jpg', '.jpeg', '.png', '.webp'],
+    maxBytes: 3 * 1024 * 1024,
+    tooBig: 'Profile pictures must be 3 MB or smaller.',
+  },
+};
+
+/**
+ * Checks the file's first bytes ("magic numbers"), not just its name, so a
+ * web page or script renamed to "photo.png" is rejected.
+ */
+function looksLike(extension: string, data: Buffer) {
+  const starts = (...bytes: number[]) => bytes.every((b, i) => data[i] === b);
+  switch (extension) {
+    case '.pdf':
+      return data.subarray(0, 5).toString('latin1') === '%PDF-';
+    case '.png':
+      return starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+    case '.jpg':
+    case '.jpeg':
+      return starts(0xff, 0xd8, 0xff);
+    case '.webp':
+      return data.subarray(0, 4).toString('latin1') === 'RIFF' && data.subarray(8, 12).toString('latin1') === 'WEBP';
+    default:
+      return false;
+  }
+}
+
+// Only keys we generated ourselves can ever be read or deleted.
+const KEY = /^(identity|profiles)\/[0-9a-f-]{36}\.(pdf|png|jpe?g|webp)$/;
+
 @Injectable()
 export class UploadsService {
-  private readonly uploadRoot = resolve(
-    process.cwd(),
-    'uploads',
-    'technicians',
-  );
+  private readonly storage: FileStorage;
 
-  async saveTechnicianFile(
-    file: Express.Multer.File,
-    type: TechnicianUploadType,
-  ): Promise<{ key: string; path: string }> {
+  constructor(config: ConfigService) {
+    this.storage =
+      config.get<string>('STORAGE_DRIVER') === 's3'
+        ? new S3Storage(config.getOrThrow<string>('S3_BUCKET'), {
+            region: config.getOrThrow<string>('S3_REGION'),
+            endpoint: config.get<string>('S3_ENDPOINT'),
+            accessKeyId: config.getOrThrow<string>('S3_ACCESS_KEY_ID'),
+            secretAccessKey: config.getOrThrow<string>('S3_SECRET_ACCESS_KEY'),
+            forcePathStyle: config.get<string>('S3_FORCE_PATH_STYLE') === 'true',
+          })
+        : new LocalStorage(resolve(process.cwd(), 'uploads', 'technicians'));
+  }
+
+  /** Validates and stores a technician upload. Returns the key saved in the database. */
+  async saveTechnicianFile(file: Express.Multer.File, type: TechnicianUploadType): Promise<{ key: string }> {
     if (!file || !Buffer.isBuffer(file.buffer)) {
       throw new BadRequestException('A valid file is required.');
     }
 
-    const allowedExtensions =
-      type === 'identity'
-        ? ['.pdf', '.jpg', '.jpeg', '.png']
-        : ['.jpg', '.jpeg', '.png', '.webp'];
-
+    const rules = RULES[type];
     const extension = extname(basename(file.originalname)).toLowerCase();
 
-    if (!allowedExtensions.includes(extension)) {
-      throw new BadRequestException(
-        `Unsupported ${type} file format.`,
-      );
+    if (!rules.extensions.includes(extension) || !looksLike(extension, file.buffer)) {
+      throw new BadRequestException(`Unsupported ${type} file format.`);
+    }
+    if (file.size > rules.maxBytes) {
+      throw new BadRequestException(rules.tooBig);
     }
 
-    const maxSize =
-      type === 'identity'
-        ? 5 * 1024 * 1024
-        : 3 * 1024 * 1024;
-
-    if (file.size > maxSize) {
-      throw new BadRequestException(
-        type === 'identity'
-          ? 'Identity documents must be 5 MB or smaller.'
-          : 'Profile pictures must be 3 MB or smaller.',
-      );
-    }
-
-    const directory =
-      type === 'identity'
-        ? resolve(this.uploadRoot, 'identity')
-        : resolve(this.uploadRoot, 'profiles');
-
-    await mkdir(directory, { recursive: true });
-
-    const key = randomUUID();
-    const filename = `${key}${extension}`;
-    const absolutePath = resolve(directory, filename);
-
-    await writeFile(absolutePath, file.buffer, { flag: 'wx' });
-
-    return {
-      key,
-      path: absolutePath,
-    };
+    const key = `${rules.folder}/${randomUUID()}${extension}`;
+    await this.storage.put(key, file.buffer, CONTENT_TYPES[extension]);
+    return { key };
   }
 
-  /**
-   * Turns a stored relative path (e.g. "identity/<uuid>.pdf") into an absolute
-   * path, refusing anything that would escape the technician uploads folder.
-   */
-  resolveTechnicianFile(storedPath: string): string {
-    const absolutePath = resolve(this.uploadRoot, storedPath);
-
-    if (!absolutePath.startsWith(this.uploadRoot + '\\') && !absolutePath.startsWith(this.uploadRoot + '/')) {
-      throw new BadRequestException('Invalid file path.');
-    }
-
-    return absolutePath;
-  }
-
-  async deleteFile(path: string): Promise<void> {
-    const identityDirectory = resolve(this.uploadRoot, 'identity');
-    const profileDirectory = resolve(this.uploadRoot, 'profiles');
-    const absolutePath = resolve(path);
-
-    const isAllowedPath = [
-      identityDirectory,
-      profileDirectory,
-    ].some(
-      (directory) =>
-        absolutePath.startsWith(`${directory}\\`) ||
-        absolutePath.startsWith(`${directory}/`),
-    );
-
-    if (!isAllowedPath) {
-      throw new BadRequestException(
-        'The requested file is outside the upload directories.',
-      );
-    }
-
+  /** Opens a stored file for streaming to an (already authorised) viewer. */
+  async open(key: string): Promise<{ stream: Readable; contentType: string }> {
+    if (!KEY.test(key)) throw new NotFoundException('File not found.');
     try {
-      await unlink(absolutePath);
+      const stream = await this.storage.open(key);
+      return { stream, contentType: CONTENT_TYPES[extname(key)] ?? 'application/octet-stream' };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw error;
-      }
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new NotFoundException('File not found.');
+      throw error;
     }
+  }
+
+  async delete(key: string): Promise<void> {
+    if (!KEY.test(key)) return;
+    await this.storage.delete(key);
   }
 }

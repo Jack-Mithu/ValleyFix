@@ -8,7 +8,6 @@ import {
 
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
-import { extname } from 'node:path';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { LoginDto } from './dto/login.dto.js';
@@ -401,32 +400,14 @@ export class AuthService {
     // 8. Hash the password.
     const passwordHash = await bcrypt.hash(password, 12);
 
-    // 9. Save files locally, then create all database records.
-    // If a later operation fails, remove any files already saved.
-    let savedIdentity:
-      | { key: string; path: string }
-      | undefined;
-
-    let savedProfile:
-      | { key: string; path: string }
-      | undefined;
+    // 9. Store the files (local folder or cloud bucket), then create all
+    // database records. If a later step fails, remove any files already saved.
+    let savedIdentity: { key: string } | undefined;
+    let savedProfile: { key: string } | undefined;
 
     try {
-      savedIdentity = await this.uploadsService.saveTechnicianFile(
-        idProof,
-        'identity',
-      );
-
-      savedProfile = await this.uploadsService.saveTechnicianFile(
-        profilePicture,
-        'profile',
-      );
-
-      const identityFilename =
-        `${savedIdentity.key}${extname(idProof.originalname).toLowerCase()}`;
-
-      const profileFilename =
-        `${savedProfile.key}${extname(profilePicture.originalname).toLowerCase()}`;
+      savedIdentity = await this.uploadsService.saveTechnicianFile(idProof, 'identity');
+      savedProfile = await this.uploadsService.saveTechnicianFile(profilePicture, 'profile');
 
       const result = await this.prisma.$transaction(async (tx) => {
         // Create the account with the technician role assigned by the server.
@@ -447,9 +428,10 @@ export class AuthService {
             firstName: firstName.trim(),
             lastName: lastName.trim(),
             ni_Number: niNumber.trim(),
-            id_Proof: `identity/${identityFilename}`,
+            // Storage keys, e.g. "identity/<uuid>.pdf" (same format as before).
+            id_Proof: savedIdentity!.key,
             id_proofKey: savedIdentity!.key,
-            profilePic: `profiles/${profileFilename}`,
+            profilePic: savedProfile!.key,
             profilePicKey: savedProfile!.key,
             bio: bio.trim(),
           },
@@ -538,15 +520,10 @@ export class AuthService {
     } catch (error) {
       // Remove files if registration fails.
       if (savedIdentity) {
-        await this.uploadsService
-          .deleteFile(savedIdentity.path)
-          .catch(() => undefined);
+        await this.uploadsService.delete(savedIdentity.key).catch(() => undefined);
       }
-
       if (savedProfile) {
-        await this.uploadsService
-          .deleteFile(savedProfile.path)
-          .catch(() => undefined);
+        await this.uploadsService.delete(savedProfile.key).catch(() => undefined);
       }
 
       throw error;

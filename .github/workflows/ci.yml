@@ -1,0 +1,82 @@
+# Runs on every push and pull request. If any step fails, GitHub shows a red
+# cross on the commit, so problems are caught BEFORE Render/Vercel deploy them.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Read-only access is all this workflow needs.
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the older, now-pointless run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (lint, types, unit + end-to-end tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    # A throwaway PostgreSQL just for this run.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: valleyfix
+          POSTGRES_PASSWORD: valleyfix
+          POSTGRES_DB: valleyfix_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U valleyfix"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://valleyfix:valleyfix@localhost:5432/valleyfix_ci
+      JWT_SECRET: ci-only-secret-not-used-anywhere-else
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npm run lint
+      - run: npx tsc --noEmit -p tsconfig.json
+      - run: npm test
+      # Apply every migration to an empty database: catches broken migrations.
+      - run: npx prisma migrate deploy
+      - run: npx tsx prisma/seed.ts
+      - run: npm run test:e2e
+
+  web:
+    name: Web (lint, types, production build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    env:
+      BACKEND_API_URL: http://localhost:3000
+      NEXT_PUBLIC_API_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npx tsc --noEmit
+      - run: npm run build

@@ -1,0 +1,71 @@
+# Render "Blueprint": describes the ValleyFix API so Render can create it from
+# this repository (Render dashboard -> New -> Blueprint -> pick this repo).
+#
+# Values marked `sync: false` are SECRETS: Render asks for them when you create
+# the Blueprint and stores them in its dashboard. They never go into git.
+#
+# The database is NOT here: we use Neon (free PostgreSQL that doesn't expire);
+# paste its connection string into DATABASE_URL.
+
+services:
+  - type: web
+    name: valleyfix-api
+    runtime: node
+    plan: free # sleeps after 15 min idle; first request then takes ~1 minute
+    region: frankfurt # closest Render region to the UK
+    rootDir: backend
+    buildCommand: npm ci --include=dev && npx prisma generate && npm run build
+    # Applies new database migrations, adds any missing seed data (never
+    # overwrites), then starts the API.
+    startCommand: npm run start:deploy
+    healthCheckPath: /health
+    autoDeploy: true # deploy on every push to main
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "24"
+
+      # --- Database (Neon) ---
+      - key: DATABASE_URL
+        sync: false
+
+      # --- Security ---
+      - key: JWT_SECRET
+        generateValue: true # Render creates a long random secret
+      - key: INTERNAL_API_SECRET
+        sync: false # must be the SAME value in Vercel (web)
+
+      # --- Website address (your Vercel URL, e.g. https://valleyfix.vercel.app) ---
+      - key: WEB_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+
+      # --- Email (Mailtrap sandbox for staging) ---
+      - key: SMTP_URL
+        sync: false
+      - key: MAIL_FROM
+        value: ValleyFix Staging <no-reply@valleyfix.example>
+
+      # --- Uploads (S3-compatible bucket: Cloudflare R2 / Backblaze B2 / AWS S3) ---
+      - key: STORAGE_DRIVER
+        value: s3
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_REGION
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+
+      # --- Default super admin (created on first deploy only) ---
+      - key: SUPER_ADMIN_NAME
+        value: ValleyFix Admin
+      - key: SUPER_ADMIN_EMAIL
+        sync: false
+      - key: SUPER_ADMIN_PASSWORD
+        sync: false

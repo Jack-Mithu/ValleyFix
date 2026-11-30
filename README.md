@@ -113,6 +113,20 @@ Or individually with `npm run dev:api` / `npm run dev:web`.
 
 Open **http://localhost:3001**.
 
+All settings are documented in `backend/.env.example` and `web/.env.example`.
+
+---
+
+## ☁️ Deployment
+
+Staging runs on Vercel (website), Render (API), Neon (PostgreSQL),
+Backblaze B2 (uploads) and Mailtrap (test emails), all on free tiers.
+Step-by-step setup: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**.
+
+Every push and pull request runs the checks in `.github/workflows/ci.yml`
+(lint, type checks, unit tests, end-to-end tests on a real PostgreSQL, and a
+production build of the website).
+
 ---
 
 ## 🧪 Scripts (backend)

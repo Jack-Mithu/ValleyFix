@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { CalendarPlus, PartyPopper } from "lucide-react";
+import { BadgePoundSterling, CalendarPlus, PartyPopper } from "lucide-react";
 import { ActionForm, SubmitButton } from "@/app/components/action-form";
 import { apiFetch } from "@/app/lib/admin-api";
 import { ACTIVE_STATUSES, type Booking } from "@/app/lib/bookings";
@@ -27,6 +27,16 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
           <CalendarPlus size={18} /> Book a service
         </Link>
       </PageHeader>
+
+      {upcoming.some((b) => b.allowedActions.respondToExtraCharge) && (
+        <p className="mb-6 flex items-start gap-3 rounded-2xl border border-gold-400 bg-gold-50 p-4 text-sm text-marigold-900">
+          <BadgePoundSterling size={20} className="shrink-0" />
+          <span>
+            <strong>Your technician needs your approval.</strong> They&apos;ve asked for an extra cost on a job in
+            progress. Please review it below.
+          </span>
+        </p>
+      )}
 
       {booked && (
         <p className="mb-6 flex items-start gap-3 rounded-2xl border border-green-200 bg-green-50 p-4 text-sm text-green-800">

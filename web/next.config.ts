@@ -17,6 +17,11 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   // Don't advertise "X-Powered-By: Next.js" to attackers.
   poweredByHeader: false,
+  experimental: {
+    // Job photos go through a Server Action. The browser shrinks them first
+    // (usually well under 1 MB); this is the ceiling for an unshrunk photo.
+    serverActions: { bodySizeLimit: "4mb" },
+  },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },

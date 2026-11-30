@@ -46,6 +46,11 @@ export default async function PendingWorksPage({
                     <input type="hidden" name="id" value={b.id} />
                     <SubmitButton variant="gold">Mark job complete</SubmitButton>
                   </ActionForm>
+                ) : b.waitingForCustomer ? (
+                  <p className="text-sm text-marigold-900">
+                    Waiting for the customer to answer your extra cost request. You can complete the job once they
+                    approve or decline it (or withdraw the request).
+                  </p>
                 ) : b.allowedActions.start ? (
                   <ActionForm action={startJobAction}>
                     <input type="hidden" name="id" value={b.id} />

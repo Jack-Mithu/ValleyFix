@@ -12,6 +12,12 @@ export type Booking = {
   scheduledEnd: string;
   description: string | null;
   estimatedPrice: number;
+  /** booked = agreed price; total = booked + approved extra charges (final once completed). */
+  price: { booked: number; approvedExtras: number; total: number };
+  extraCharges: ExtraCharge[];
+  photos: JobPhoto[];
+  /** An extra cost request is waiting for the customer's answer. */
+  waitingForCustomer: boolean;
   address: { addressLine1: string; addressLine2: string | null; city: string; postalCode: string };
   cancelledAt: string | null;
   cancellationReason: string | null;
@@ -19,7 +25,48 @@ export type Booking = {
   technician: { id?: number; userId?: number; name: string } | null;
   customer?: { name: string; phone: string | null };
   /** Decided by the backend for the current viewer. */
-  allowedActions: { accept: boolean; cancel: boolean; start: boolean; complete: boolean };
+  allowedActions: {
+    accept: boolean;
+    cancel: boolean;
+    start: boolean;
+    complete: boolean;
+    requestExtraCharge: boolean;
+    withdrawExtraCharge: boolean;
+    respondToExtraCharge: boolean;
+    uploadBeforePhoto: boolean;
+    uploadAfterPhoto: boolean;
+    deletePhotos: boolean;
+  };
+};
+
+export type ExtraChargeStatus = "PENDING" | "APPROVED" | "DECLINED" | "WITHDRAWN";
+
+export type ExtraCharge = {
+  id: number;
+  reason: string;
+  materialsCost: number;
+  labourCost: number;
+  total: number;
+  status: ExtraChargeStatus;
+  createdAt: string;
+  respondedAt: string | null;
+  responseNote: string | null;
+};
+
+export type JobPhoto = { id: number; kind: "BEFORE" | "AFTER"; caption: string | null; createdAt: string };
+
+export const extraChargeLabel: Record<ExtraChargeStatus, string> = {
+  PENDING: "Waiting for customer",
+  APPROVED: "Approved",
+  DECLINED: "Declined",
+  WITHDRAWN: "Withdrawn",
+};
+
+export const extraChargeStyle: Record<ExtraChargeStatus, string> = {
+  PENDING: "bg-gold-100 text-marigold-900",
+  APPROVED: "bg-green-50 text-green-800",
+  DECLINED: "bg-red-50 text-red-700",
+  WITHDRAWN: "bg-slate-100 text-slate-600",
 };
 
 export type CatalogService = {

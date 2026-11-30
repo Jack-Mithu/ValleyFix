@@ -21,7 +21,8 @@ export async function adminFetch<T>(path: string, init: RequestInit = {}): Promi
   const response = await backendFetch(path, {
     ...init,
     headers: {
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
+      // JSON bodies only: for FormData (file uploads) fetch sets the multipart boundary itself.
+      ...(typeof init.body === "string" ? { "Content-Type": "application/json" } : {}),
       ...init.headers,
       Authorization: `Bearer ${token}`,
     },

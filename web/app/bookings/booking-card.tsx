@@ -1,5 +1,6 @@
 // One booking, shown on the customer, technician and admin pages.
 import type { ReactNode } from "react";
+import JobWork from "./job-work";
 import { CalendarDays, Clock3, MapPin, MessageSquareText, Phone, UserRound } from "lucide-react";
 import {
   formatAddress,
@@ -43,7 +44,8 @@ export default function BookingCard({
           <p className="font-mono text-xs text-slate-500">{b.reference}</p>
         </div>
         <div className="flex items-center gap-3">
-          <span className="text-sm font-semibold text-oxford-900">{formatPrice(b.estimatedPrice)}</span>
+          {/* Includes approved extra costs; the breakdown is shown below. */}
+          <span className="text-sm font-semibold text-oxford-900">{formatPrice(b.price.total)}</span>
           <StatusPill status={b.status} />
         </div>
       </div>
@@ -99,6 +101,8 @@ export default function BookingCard({
       {b.status === "CANCELLED" && b.cancellationReason && (
         <p className="mt-3 text-sm text-slate-600">Cancelled: {b.cancellationReason}</p>
       )}
+
+      <JobWork booking={b} view={view} />
 
       {actions && <div className="mt-4 border-t border-slate-100 pt-4">{actions}</div>}
     </article>

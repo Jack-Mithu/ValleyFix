@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { BadgeCheck, CalendarPlus, Info, MapPin } from "lucide-react";
 import { apiFetch } from "@/app/lib/admin-api";
-import { getBackendUrl } from "@/app/lib/auth";
-import { fetchCatalog, type CatalogService, type CustomerProfile, type PublicTechnician } from "@/app/lib/bookings";
+import { fetchCatalog } from "@/app/lib/catalog";
+import { type CatalogService, type CustomerProfile, type PublicTechnician } from "@/app/lib/bookings";
 import PageHeader from "@/app/components/page-header";
 
 export default async function TechniciansPage({
@@ -11,12 +11,11 @@ export default async function TechniciansPage({
   searchParams: Promise<{ service?: string; city?: string }>;
 }) {
   const params = await searchParams;
-  const backend = getBackendUrl();
   const me = await apiFetch<CustomerProfile>("/customers/me");
 
   const [services, areas] = await Promise.all([
-    fetchCatalog<CatalogService[]>(backend, "/services"),
-    fetchCatalog<{ city: string }[]>(backend, "/areas"),
+    fetchCatalog<CatalogService[]>("/services"),
+    fetchCatalog<{ city: string }[]>("/areas"),
   ]);
 
   // Default to the customer's own town; allow browsing other covered towns.
@@ -28,7 +27,7 @@ export default async function TechniciansPage({
   const query = new URLSearchParams();
   if (city) query.set("city", city);
   if (service) query.set("service", service.slug);
-  const technicians = await fetchCatalog<PublicTechnician[]>(backend, `/technicians?${query}`);
+  const technicians = await fetchCatalog<PublicTechnician[]>(`/technicians?${query}`);
 
   const link = (changes: { city?: string; service?: string | null }) => {
     const next = new URLSearchParams();

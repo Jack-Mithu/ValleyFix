@@ -2,7 +2,7 @@
 // token (read from the httpOnly cookie, never exposed to the browser).
 // Used by the admin, customer and technician pages.
 import { cookies } from "next/headers";
-import { getBackendUrl } from "./auth";
+import { backendFetch } from "./backend";
 import { SESSION_COOKIE } from "./session";
 
 export class ApiError extends Error {
@@ -18,14 +18,13 @@ export async function adminFetch<T>(path: string, init: RequestInit = {}): Promi
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token) throw new ApiError("You are not signed in.", 401);
 
-  const response = await fetch(`${getBackendUrl()}${path}`, {
+  const response = await backendFetch(path, {
     ...init,
     headers: {
       ...(init.body ? { "Content-Type": "application/json" } : {}),
       ...init.headers,
       Authorization: `Bearer ${token}`,
     },
-    cache: "no-store",
   });
 
   const data = await response.json().catch(() => ({}));

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { getBackendUrl } from "@/app/lib/auth";
+import { backendFetch } from "@/app/lib/backend";
 import { SESSION_COOKIE } from "@/app/lib/session";
 
 // Streams a technician's profile photo / ID document from the backend.
@@ -20,9 +20,8 @@ export async function GET(
     return NextResponse.json({ message: "Not signed in." }, { status: 401 });
   }
 
-  const upstream = await fetch(`${getBackendUrl()}/admin/technicians/${userId}/files/${kind}`, {
+  const upstream = await backendFetch(`/admin/technicians/${userId}/files/${kind}`, {
     headers: { Authorization: `Bearer ${token}` },
-    cache: "no-store",
   });
 
   if (!upstream.ok || !upstream.body) {

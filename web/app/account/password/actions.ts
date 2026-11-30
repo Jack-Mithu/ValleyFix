@@ -1,7 +1,8 @@
 "use server";
 
 import { cookies } from "next/headers";
-import { getBackendUrl, getCurrentUser } from "@/app/lib/auth";
+import { getCurrentUser } from "@/app/lib/auth";
+import { backendFetch } from "@/app/lib/backend";
 import { SESSION_COOKIE, sessionCookieOptions } from "@/app/lib/session";
 
 export type PasswordState = { ok: boolean; message: string } | null;
@@ -28,11 +29,10 @@ export async function changePasswordAction(_prev: PasswordState, form: FormData)
 
   let response: Response;
   try {
-    response = await fetch(`${getBackendUrl()}/auth/password`, {
+    response = await backendFetch("/auth/password", {
       method: "PATCH",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ currentPassword, newPassword }),
-      cache: "no-store",
     });
   } catch {
     return { ok: false, message: "Unable to reach ValleyFix. Please try again." };

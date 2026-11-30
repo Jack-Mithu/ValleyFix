@@ -1,9 +1,8 @@
 import Link from "next/link";
 import { ArrowRight, Clock3, Users } from "lucide-react";
 import { apiFetch } from "@/app/lib/admin-api";
-import { getBackendUrl } from "@/app/lib/auth";
+import { fetchCatalog } from "@/app/lib/catalog";
 import {
-  fetchCatalog,
   formatDuration,
   formatPrice,
   type CatalogService,
@@ -13,16 +12,15 @@ import {
 import PageHeader from "@/app/components/page-header";
 
 export default async function ServicesPage() {
-  const backend = getBackendUrl();
   const me = await apiFetch<CustomerProfile>("/customers/me");
 
   // Show availability for the customer's default address (if we cover it).
   const home = me.addresses.find((a) => a.isDefault && a.covered) ?? me.addresses.find((a) => a.covered);
 
   const [services, technicians] = await Promise.all([
-    fetchCatalog<CatalogService[]>(backend, "/services"),
+    fetchCatalog<CatalogService[]>("/services"),
     home
-      ? fetchCatalog<PublicTechnician[]>(backend, `/technicians?city=${encodeURIComponent(home.city)}`)
+      ? fetchCatalog<PublicTechnician[]>(`/technicians?city=${encodeURIComponent(home.city)}`)
       : Promise.resolve([] as PublicTechnician[]),
   ]);
 

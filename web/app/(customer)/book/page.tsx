@@ -1,5 +1,5 @@
 import { apiFetch } from "@/app/lib/admin-api";
-import { getBackendUrl } from "@/app/lib/auth";
+import { fetchCatalog } from "@/app/lib/catalog";
 import type { CatalogService, CustomerAddress } from "@/app/lib/bookings";
 import BookingWizard from "./wizard";
 import PageHeader from "@/app/components/page-header";
@@ -24,7 +24,7 @@ export default async function BookPage({ searchParams }: { searchParams: Promise
   const { service } = await searchParams;
 
   const [services, addresses] = await Promise.all([
-    fetch(`${getBackendUrl()}/catalog/services`, { cache: "no-store" }).then((r) => r.json() as Promise<CatalogService[]>),
+    fetchCatalog<CatalogService[]>("/services"),
     apiFetch<CustomerAddress[]>("/bookings/my-addresses"),
   ]);
 

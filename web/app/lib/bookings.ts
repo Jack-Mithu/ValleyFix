@@ -101,9 +101,3 @@ export type CustomerProfile = {
   addresses: (Omit<CustomerAddress, "postalCode"> & { postalCode: string; country: string })[];
 };
 
-/** Public catalogue data (no login needed), fetched on the server. */
-export async function fetchCatalog<T>(backendUrl: string, path: string): Promise<T> {
-  const response = await fetch(`${backendUrl}/catalog${path}`, { cache: "no-store" });
-  if (!response.ok) throw new Error(`Catalogue request failed (${response.status}).`);
-  return response.json() as Promise<T>;
-}

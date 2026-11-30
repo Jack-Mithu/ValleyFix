@@ -1,16 +1,15 @@
 "use server";
 
-import { getBackendUrl } from "@/app/lib/auth";
+import { backendFetch } from "@/app/lib/backend";
 import type { ActionState } from "@/app/lib/action-state";
 
 // Public actions (no login): asking for a reset link, and using it.
 
 async function post(path: string, body: object) {
-  const response = await fetch(`${getBackendUrl()}${path}`, {
+  const response = await backendFetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    cache: "no-store",
   });
   const data = await response.json().catch(() => ({}));
   const message = Array.isArray(data.message) ? data.message.join(". ") : data.message;

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getBackendUrl } from '@/app/lib/auth';
+import { backendFetch } from '@/app/lib/backend';
 import { SESSION_COOKIE, sessionCookieOptions } from '@/app/lib/session';
 
 // "Backend for frontend": the browser posts here, we forward to NestJS,
@@ -27,13 +27,12 @@ export async function POST(request: NextRequest) {
     const email = body.email.trim().toLowerCase();
     const password = body.password;
 
-    const backendResponse = await fetch(`${getBackendUrl()}/auth/login`, {
+    const backendResponse = await backendFetch('/auth/login', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ email, password }),
-      cache: 'no-store',
     });
 
     const data = await backendResponse.json().catch(() => ({}));

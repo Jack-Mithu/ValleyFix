@@ -213,7 +213,7 @@ const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
                   </label>
 
                   <Link
-                    href="#"
+                    href="/forgot-password"
                     className="text-xs font-semibold text-oxford-900 hover:text-oxford-700"
                   >
                     Forgot password?

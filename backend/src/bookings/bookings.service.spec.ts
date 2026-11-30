@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException } from '@nes
 import { BookingsService } from './bookings.service.js';
 import { addDays, ukDate, ukToUtc } from '../common/uk-time.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
+import type { MailService } from '../mail/mail.service.js';
 
 const customer = { id: 10, name: 'Rhys', email: 'rhys@example.com', phone: null, role: 'customer' };
 const techUser = { id: 20, name: 'Gareth Evans', email: 'g@example.com', phone: null, role: 'technician', approvalStatus: 'APPROVED' as const };
@@ -37,7 +38,8 @@ const bookingRow = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-function setup(opts: { slotTechs?: ReturnType<typeof slotTech>[]; busy?: object[]; waiting?: object[]; open?: object[]; myJobs?: object[] } = {}) {
+function setup(opts: { slotTechs?: ReturnType<typeof slotTech>[]; busy?: object[]; waiting?: object[]; open?: object[]; myJobs?: object[]; notify?: object[]; stale?: object[] } = {}) {
+  const mail = { queue: vi.fn(), link: (p: string) => `http://localhost:3001${p}` };
   const tx = {
     $queryRaw: vi.fn(),
     booking: { create: vi.fn(), findUnique: vi.fn(), count: vi.fn().mockResolvedValue(0), update: vi.fn() },
@@ -49,7 +51,8 @@ function setup(opts: { slotTechs?: ReturnType<typeof slotTech>[]; busy?: object[
     address: { findFirst: vi.fn().mockResolvedValue({ id: 3, city: 'Cardiff' }) },
     serviceArea: { findFirst: vi.fn().mockResolvedValue({ id: 2, city: 'Cardiff' }) },
     technicianProfile: {
-      findMany: vi.fn().mockResolvedValue(opts.slotTechs ?? []),
+      // Slot search vs. "who should be emailed" (that query also selects firstName).
+      findMany: vi.fn(({ select }: { select?: { firstName?: boolean } }) => (select?.firstName ? opts.notify ?? [] : opts.slotTechs ?? [])),
       // The logged-in technician's schedule.
       findUnique: vi.fn().mockResolvedValue({
         id: 7,
@@ -63,19 +66,19 @@ function setup(opts: { slotTechs?: ReturnType<typeof slotTech>[]; busy?: object[
     booking: {
       // Route each query to the right fake data by the shape of its `where`.
       findMany: vi.fn(({ where }: { where: Record<string, unknown> }) => {
-        if ((where.scheduledStart as { lte?: Date })?.lte) return []; // expiry sweep
+        if ((where.scheduledStart as { lte?: Date })?.lte) return opts.stale ?? []; // expiry sweep
         if ((where.technicianProfileId as { in?: number[] })?.in) return opts.busy ?? [];
         if (where.technicianProfileId === null && where.address) return opts.waiting ?? [];
         if (where.technicianProfileId === null) return opts.open ?? [];
         return opts.myJobs ?? [];
       }),
       findUnique: vi.fn(),
-      updateMany: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
-    bookingStatusHistory: { createMany: vi.fn() },
+    bookingStatusHistory: { createMany: vi.fn(), create: vi.fn() },
     $transaction: vi.fn((arg: unknown) => (typeof arg === 'function' ? (arg as (t: typeof tx) => unknown)(tx) : Promise.all(arg as unknown[]))),
   };
-  return { service: new BookingsService(prisma as unknown as PrismaService), prisma, tx };
+  return { service: new BookingsService(prisma as unknown as PrismaService, mail as unknown as MailService), prisma, tx, mail };
 }
 
 const query = { serviceId: 1, addressId: 3, date: DATE };
@@ -210,5 +213,55 @@ describe('accept (technician)', () => {
     });
     // Now that it's theirs, the technician sees the customer's details.
     expect(booking.customer).toEqual({ name: 'Rhys', phone: '+447700900111' });
+  });
+});
+
+describe('booking emails', () => {
+  // A technician row as returned by the "who should be emailed" query.
+  const candidate = (id: number, hours: [string, string] = ['08:00', '18:00']) => ({
+    id,
+    firstName: `Tech${id}`,
+    user: { email: `tech${id}@example.com` },
+    approvalStatus: 'APPROVED',
+    technicianServices: [{ serviceId: 1, price: 0 }],
+    technicianServiceAreas: [{ serviceArea: { city: 'Cardiff' } }],
+    technicianAvailability: [{ dayOfWeek: WEEKDAY, startTime: hours[0], endTime: hours[1] }],
+    technicianExceptions: [],
+  });
+
+  it('a new request emails the customer and only technicians who are working and free', async () => {
+    const { service, tx, mail } = setup({
+      slotTechs: [slotTech(1)],
+      notify: [candidate(1), candidate(2, ['13:00', '18:00']), candidate(3)],
+      // Technician 3 already has a job at 10:00.
+      busy: [{ technicianProfileId: 3 }],
+    });
+    tx.booking.create.mockImplementation(({ data }) =>
+      bookingRow({ ...data, id: 9, customerProfile: { userId: 10, user: { name: 'Rhys', phone: null, email: 'rhys@example.com' } } }),
+    );
+
+    await service.create(customer, { serviceId: 1, addressId: 3, date: DATE, time: '10:00' });
+
+    const sent = mail.queue.mock.calls.flat() as { to: string; subject: string; text: string }[];
+    expect(sent.map((e) => e.to)).toEqual(['rhys@example.com', 'tech1@example.com']);
+    // The technician's email shows the town and postcode area, not the street or customer.
+    const techEmail = sent[1];
+    expect(techEmail.text).toContain('Cardiff, CF14');
+    expect(techEmail.text).not.toContain('1 Test St');
+    expect(techEmail.text).not.toContain('Rhys');
+  });
+
+  it('an expired request emails the customer exactly once', async () => {
+    const stale = bookingRow({ id: 5, customerProfile: { userId: 10, user: { name: 'Rhys', phone: null, email: 'rhys@example.com' } } });
+    const first = setup({ stale: [stale] });
+    await first.service.mine(customer);
+    expect(first.mail.queue).toHaveBeenCalledTimes(1);
+    expect(first.mail.queue.mock.calls[0][0].subject).toContain('no technician was available');
+
+    // Another request expired it a moment earlier: the update matches nothing.
+    const second = setup({ stale: [stale] });
+    second.prisma.booking.updateMany.mockResolvedValue({ count: 0 });
+    await second.service.mine(customer);
+    expect(second.mail.queue).not.toHaveBeenCalled();
   });
 });

@@ -15,6 +15,19 @@ import { LoginDto } from './dto/login.dto.js';
 import { RegisterTechnicianDto } from './dto/register-technician.dto.js';
 import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { UploadsService } from '../uploads/uploads.service.js';
+import { MailService } from '../mail/mail.service.js';
+import {
+  passwordChanged,
+  passwordReset,
+  technicianApplicationReceived,
+} from '../mail/templates.js';
+import { createHash, randomBytes } from 'node:crypto';
+
+const RESET_TOKEN_MINUTES = 60;
+const RESET_MAX_PER_HOUR = 3;
+
+/** Reset tokens are stored as SHA-256 hashes, never in plain text. */
+const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 
 @Injectable()
 export class AuthService {
@@ -24,6 +37,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly uploadsService: UploadsService,
+    private readonly mail: MailService,
   ) {}
 
   // CUSTOMER REGISTRATION
@@ -489,6 +503,12 @@ export class AuthService {
         role: technicianRole.name,
       });
 
+      // Let them know we've got their application (sent in the background).
+      this.mail.queue({
+        to: result.user.email,
+        ...technicianApplicationReceived(result.user.name, this.mail.link('/technician/profile')),
+      });
+
       // 11. Return safe account details.
       return {
         message: 'Technician registration successful. Your application is awaiting review.',
@@ -634,6 +654,101 @@ export class AuthService {
       role: user.role.name,
     });
 
+    // Security alert: if this wasn't them, they can react quickly.
+    this.mail.queue({ to: user.email, ...passwordChanged(user.name, this.mail.link('/forgot-password')) });
+
     return { message: 'Password changed successfully.', accessToken };
+  }
+
+  // FORGOT PASSWORD
+  // Always answers the same way, whether or not the email has an account,
+  // so this form can't be used to discover who is registered.
+  async forgotPassword(email: string) {
+    const generic = {
+      message: "If an account exists for that email, we've sent a link to reset the password.",
+    };
+
+    const user = await this.prisma.user.findUnique({
+      where: { email: email.trim().toLowerCase() },
+      select: { id: true, name: true, email: true, isActive: true },
+    });
+    if (!user || !user.isActive) return generic;
+
+    // Limit how many reset emails one account can trigger.
+    const recent = await this.prisma.passwordResetToken.count({
+      where: { userId: user.id, createdAt: { gt: new Date(Date.now() - 60 * 60_000) } },
+    });
+    if (recent >= RESET_MAX_PER_HOUR) return generic;
+
+    // A long random token goes in the email; only its hash is stored.
+    const token = randomBytes(32).toString('base64url');
+    await this.prisma.passwordResetToken.create({
+      data: {
+        userId: user.id,
+        tokenHash: hashToken(token),
+        expiresAt: new Date(Date.now() + RESET_TOKEN_MINUTES * 60_000),
+      },
+    });
+
+    this.mail.queue({
+      to: user.email,
+      ...passwordReset(user.name, this.mail.link(`/reset-password?token=${token}`), RESET_TOKEN_MINUTES),
+    });
+
+    return generic;
+  }
+
+  // RESET PASSWORD (from the emailed link)
+  async resetPassword(token: string, newPassword: string) {
+    const invalid = new BadRequestException('This reset link is invalid or has expired. Please request a new one.');
+
+    const record = await this.prisma.passwordResetToken.findUnique({
+      where: { tokenHash: hashToken(token) },
+      include: { user: { include: { role: true } } },
+    });
+    if (!record || record.usedAt || record.expiresAt <= new Date() || !record.user.isActive) {
+      throw invalid;
+    }
+
+    const isAdmin = record.user.role.name === 'admin' || record.user.role.name === 'super_admin';
+    if (isAdmin && newPassword.length < 10) {
+      throw new BadRequestException('Admin passwords must be at least 10 characters.');
+    }
+
+    const now = new Date();
+    // Hash first: bcrypt is deliberately slow, so keep it out of the transaction.
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+    await this.prisma.$transaction(async (tx) => {
+      // Mark this token used. The `usedAt: null` condition means if the same
+      // link is submitted twice at once, only one request can succeed.
+      const claimed = await tx.passwordResetToken.updateMany({
+        where: { id: record.id, usedAt: null },
+        data: { usedAt: now },
+      });
+      if (claimed.count !== 1) throw invalid;
+
+      await tx.user.update({
+        where: { id: record.userId },
+        // passwordChangedAt signs out every device (see JwtStrategy).
+        data: { passwordHash, passwordChangedAt: now },
+      });
+
+      // Any other outstanding reset links for this account stop working too.
+      await tx.passwordResetToken.updateMany({
+        where: { userId: record.userId, usedAt: null },
+        data: { usedAt: now },
+      });
+
+      await tx.auditLog.create({
+        data: { userId: record.userId, action: 'auth.password_reset', entity: 'User', entityId: record.userId },
+      });
+    });
+
+    this.mail.queue({
+      to: record.user.email,
+      ...passwordChanged(record.user.name, this.mail.link('/forgot-password')),
+    });
+
+    return { message: 'Your password has been reset. You can now sign in.' };
   }
 }

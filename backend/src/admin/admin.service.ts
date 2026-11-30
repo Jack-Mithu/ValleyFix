@@ -10,6 +10,8 @@ import * as bcrypt from 'bcrypt';
 import { access } from 'node:fs/promises';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { UploadsService } from '../uploads/uploads.service.js';
+import { MailService } from '../mail/mail.service.js';
+import { technicianApproved, technicianRejected } from '../mail/templates.js';
 import { Role, type RoleName } from '../auth/roles.js';
 import type { AuthenticatedUser } from '../auth/jwt.strategy.js';
 import type {
@@ -39,6 +41,7 @@ export class AdminService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly uploads: UploadsService,
+    private readonly mail: MailService,
   ) {}
 
   /*
@@ -280,7 +283,10 @@ export class AdminService {
   }
 
   private async findTechnicianByUserId(userId: number) {
-    const profile = await this.prisma.technicianProfile.findUnique({ where: { userId } });
+    const profile = await this.prisma.technicianProfile.findUnique({
+      where: { userId },
+      include: { user: { select: { email: true, name: true } } },
+    });
     if (!profile) throw new NotFoundException('Technician not found.');
     return profile;
   }
@@ -302,6 +308,14 @@ export class AdminService {
     await this.audit(actor, 'technician.approve', 'TechnicianProfile', profile.id,
       { approvalStatus: profile.approvalStatus }, { approvalStatus: 'APPROVED' });
 
+    // Only email on a change, not when re-approving an approved technician.
+    if (profile.approvalStatus !== 'APPROVED') {
+      this.mail.queue({
+        to: profile.user.email,
+        ...technicianApproved(profile.user.name, this.mail.link('/technician/requests')),
+      });
+    }
+
     return updated;
   }
 
@@ -321,6 +335,8 @@ export class AdminService {
 
     await this.audit(actor, 'technician.reject', 'TechnicianProfile', profile.id,
       { approvalStatus: profile.approvalStatus }, { approvalStatus: 'REJECTED', reason });
+
+    this.mail.queue({ to: profile.user.email, ...technicianRejected(profile.user.name, reason) });
 
     return updated;
   }

@@ -73,7 +73,23 @@ DATABASE_URL="postgresql://USER:PASSWORD@localhost:5432/valleyfix"
 JWT_SECRET="change-me"
 PORT=3000
 CORS_ORIGINS="http://localhost:3001"
+
+# Default super admin, created by `npm run seed` if it doesn't exist yet.
+# Use a strong password (12+ characters) and change it after first login.
+SUPER_ADMIN_NAME="ValleyFix Admin"
+SUPER_ADMIN_EMAIL="admin@example.com"
+SUPER_ADMIN_PASSWORD="change-me-to-something-long"
+
+# Email
+WEB_URL="http://localhost:3001"                      # used for links in emails
+MAIL_FROM="ValleyFix <no-reply@valleyfix.co.uk>"
+# SMTP_URL="smtps://USER:PASSWORD@smtp.provider.com:465"
 ```
+
+**Emails in development:** leave `SMTP_URL` unset and every email (booking
+updates, password resets, approvals) is saved as an `.html` file in
+`backend/.mail-outbox/` instead of being sent. Open the files in a browser.
+In production `SMTP_URL` is required; the API refuses to start without it.
 
 `web/.env.local`
 ```env

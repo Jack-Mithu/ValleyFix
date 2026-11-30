@@ -3,6 +3,7 @@ import { AdminService } from './admin.service.js';
 import { Role } from '../auth/roles.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { UploadsService } from '../uploads/uploads.service.js';
+import type { MailService } from '../mail/mail.service.js';
 
 const superAdmin = { id: 1, name: 'Boss', email: 'boss@example.com', phone: null, role: Role.SUPER_ADMIN };
 const subAdmin = { id: 2, name: 'Helper', email: 'helper@example.com', phone: null, role: Role.ADMIN };
@@ -15,6 +16,7 @@ describe('AdminService permission rules', () => {
   const service = new AdminService(
     prisma as unknown as PrismaService,
     {} as UploadsService,
+    { queue: vi.fn(), link: (p: string) => p } as unknown as MailService,
   );
 
   // The account being edited.

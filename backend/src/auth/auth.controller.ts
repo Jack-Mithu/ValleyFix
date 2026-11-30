@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   Patch,
   Post,
   UploadedFiles,
@@ -21,6 +22,8 @@ import { RegisterTechnicianDto } from './dto/register-technician.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 
 import { ChangePasswordDto } from './dto/change-password.dto.js';
+
+import { ForgotPasswordDto, ResetPasswordDto } from './dto/password-reset.dto.js';
 
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 
@@ -49,6 +52,19 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   me(@CurrentUser() user: AuthenticatedUser) {
     return { user };
+  }
+
+  // FORGOT / RESET PASSWORD — public; same reply whether or not the email exists
+  @Post('forgot-password')
+  @HttpCode(200)
+  forgotPassword(@Body() dto: ForgotPasswordDto) {
+    return this.authService.forgotPassword(dto.email);
+  }
+
+  @Post('reset-password')
+  @HttpCode(200)
+  resetPassword(@Body() dto: ResetPasswordDto) {
+    return this.authService.resetPassword(dto.token, dto.newPassword);
   }
 
   // CHANGE PASSWORD — any logged-in user; returns a fresh token

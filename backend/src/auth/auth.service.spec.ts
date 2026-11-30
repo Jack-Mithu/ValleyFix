@@ -5,6 +5,7 @@ import * as bcrypt from 'bcrypt';
 import { AuthService } from './auth.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { UploadsService } from '../uploads/uploads.service.js';
+import { MailService } from '../mail/mail.service.js';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -14,6 +15,7 @@ describe('AuthService', () => {
     user: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
     role: { findFirst: vi.fn() },
     auditLog: { create: vi.fn() },
+    passwordResetToken: { count: vi.fn(), create: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() },
     customerProfile: { create: vi.fn() },
     address: { create: vi.fn() },
     // Run the transaction callback against the same fake client.
@@ -21,6 +23,7 @@ describe('AuthService', () => {
   };
 
   const jwtService = { signAsync: vi.fn().mockResolvedValue('signed-token') };
+  const mail = { queue: vi.fn(), link: (path: string) => `http://localhost:3001${path}` };
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -31,6 +34,7 @@ describe('AuthService', () => {
         { provide: PrismaService, useValue: prisma },
         { provide: JwtService, useValue: jwtService },
         { provide: UploadsService, useValue: {} },
+        { provide: MailService, useValue: mail },
       ],
     }).compile();
 
@@ -151,6 +155,7 @@ describe('AuthService', () => {
   describe('changePassword', () => {
     const account = async (role = 'customer', password = 'OldPassword1') => ({
       id: 7,
+      name: 'Rhys Morgan',
       email: 'rhys@example.com',
       isActive: true,
       passwordHash: await bcrypt.hash(password, 4),
@@ -192,6 +197,83 @@ describe('AuthService', () => {
       expect(data.passwordChangedAt).toBeInstanceOf(Date);
       expect(prisma.auditLog.create).toHaveBeenCalled();
       expect(result.accessToken).toBe('signed-token');
+    });
+  });
+
+  describe('forgot / reset password', () => {
+    const account = { id: 7, name: 'Rhys Morgan', email: 'rhys@example.com', isActive: true };
+    const generic = "If an account exists for that email, we've sent a link to reset the password.";
+
+    it('gives the same answer whether or not the email has an account', async () => {
+      prisma.user.findUnique.mockResolvedValueOnce(null);
+      const unknown = await service.forgotPassword('nobody@example.com');
+
+      prisma.user.findUnique.mockResolvedValueOnce(account);
+      prisma.passwordResetToken.count.mockResolvedValueOnce(0);
+      const known = await service.forgotPassword('rhys@example.com');
+
+      expect(unknown).toEqual({ message: generic });
+      expect(known).toEqual({ message: generic });
+      expect(mail.queue).toHaveBeenCalledTimes(1); // only the real account got an email
+    });
+
+    it('stores only a hash of the token, and emails the real token', async () => {
+      prisma.user.findUnique.mockResolvedValue(account);
+      prisma.passwordResetToken.count.mockResolvedValue(0);
+      await service.forgotPassword('Rhys@Example.com ');
+
+      const stored = prisma.passwordResetToken.create.mock.calls[0][0].data;
+      const email = mail.queue.mock.calls[0][0];
+      const token = /token=([A-Za-z0-9_-]{43})/.exec(email.text)![1];
+      const { createHash } = await import('node:crypto');
+      expect(stored.tokenHash).toBe(createHash('sha256').update(token).digest('hex'));
+      expect(stored.tokenHash).not.toContain(token);
+      expect(stored.expiresAt.getTime()).toBeGreaterThan(Date.now() + 59 * 60_000);
+    });
+
+    it('limits reset emails to 3 an hour per account', async () => {
+      prisma.user.findUnique.mockResolvedValue(account);
+      prisma.passwordResetToken.count.mockResolvedValue(3);
+      await service.forgotPassword('rhys@example.com');
+      expect(prisma.passwordResetToken.create).not.toHaveBeenCalled();
+      expect(mail.queue).not.toHaveBeenCalled();
+    });
+
+    const tokenRecord = (over: Record<string, unknown> = {}) => ({
+      id: 1,
+      userId: 7,
+      usedAt: null,
+      expiresAt: new Date(Date.now() + 30 * 60_000),
+      user: { ...account, role: { name: 'customer' } },
+      ...over,
+    });
+    const TOKEN = 'a'.repeat(43);
+
+    it('rejects used, expired or unknown links', async () => {
+      for (const record of [null, tokenRecord({ usedAt: new Date() }), tokenRecord({ expiresAt: new Date(Date.now() - 1000) })]) {
+        prisma.passwordResetToken.findUnique.mockResolvedValueOnce(record);
+        await expect(service.resetPassword(TOKEN, 'NewPassword1')).rejects.toThrow('invalid or has expired');
+      }
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('resets the password once, signs out every device and sends an alert', async () => {
+      prisma.passwordResetToken.findUnique.mockResolvedValue(tokenRecord());
+      prisma.passwordResetToken.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.resetPassword(TOKEN, 'NewPassword1');
+
+      const { data } = prisma.user.update.mock.calls[0][0];
+      expect(await bcrypt.compare('NewPassword1', data.passwordHash)).toBe(true);
+      expect(data.passwordChangedAt).toBeInstanceOf(Date); // old sessions rejected
+      expect(mail.queue.mock.calls[0][0].subject).toBe('Your ValleyFix password was changed');
+    });
+
+    it('if the same link is used twice at once, only one succeeds', async () => {
+      prisma.passwordResetToken.findUnique.mockResolvedValue(tokenRecord());
+      prisma.passwordResetToken.updateMany.mockResolvedValue({ count: 0 }); // already claimed
+      await expect(service.resetPassword(TOKEN, 'NewPassword1')).rejects.toThrow('invalid or has expired');
+      expect(prisma.user.update).not.toHaveBeenCalled();
     });
   });
 });

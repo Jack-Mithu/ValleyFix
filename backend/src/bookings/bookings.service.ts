@@ -21,6 +21,17 @@ import {
   ukToUtc,
 } from '../common/uk-time.js';
 import type { AvailabilityQueryDto, CreateBookingDto } from './dto/bookings.dto.js';
+import { MailService } from '../mail/mail.service.js';
+import {
+  bookingCancelledForCustomer,
+  bookingCancelledForTechnician,
+  bookingConfirmed,
+  bookingRequestReceived,
+  jobCompleted,
+  newBookingRequest,
+  requestExpired,
+  type BookingSummary,
+} from '../mail/templates.js';
 
 /*
  * HOW BOOKING WORKS
@@ -51,11 +62,12 @@ const bookingInclude = {
   address: {
     select: { addressLine1: true, addressLine2: true, city: true, postalCode: true },
   },
+  // Emails are loaded for sending notifications only; present() never returns them.
   technicianProfile: {
-    select: { id: true, userId: true, firstName: true, lastName: true },
+    select: { id: true, userId: true, firstName: true, lastName: true, user: { select: { email: true } } },
   },
   customerProfile: {
-    select: { userId: true, user: { select: { name: true, phone: true } } },
+    select: { userId: true, user: { select: { name: true, phone: true, email: true } } },
   },
 } satisfies Prisma.BookingInclude;
 
@@ -77,6 +89,39 @@ function postcodeArea(postcode: string) {
   return clean.includes(' ') ? clean.split(/\s+/)[0] : clean.slice(0, Math.max(2, clean.length - 3));
 }
 
+/** The Prisma fields needed to build a TechnicianSchedule. */
+const scheduleSelect = () =>
+  ({
+    id: true,
+    approvalStatus: true,
+    technicianServices: { where: { isActive: true }, select: { serviceId: true, price: true } },
+    technicianServiceAreas: {
+      where: { isActive: true },
+      select: { serviceArea: { select: { city: true } } },
+    },
+    technicianAvailability: {
+      where: { isAvailable: true },
+      select: { dayOfWeek: true, startTime: true, endTime: true },
+    },
+    technicianExceptions: {
+      where: { isAvailable: false, exceptionDate: { gte: new Date(Date.now() - 86_400_000) } },
+      select: { exceptionDate: true, startTime: true, endTime: true },
+    },
+  }) satisfies Prisma.TechnicianProfileSelect;
+
+type ScheduleRow = Prisma.TechnicianProfileGetPayload<{ select: ReturnType<typeof scheduleSelect> }>;
+
+function toSchedule(tech: ScheduleRow): TechnicianSchedule {
+  return {
+    id: tech.id,
+    approvalStatus: tech.approvalStatus,
+    services: new Map(tech.technicianServices.map((s) => [s.serviceId, Number(s.price)])),
+    cities: new Set(tech.technicianServiceAreas.map((a) => a.serviceArea.city.toLowerCase())),
+    availability: tech.technicianAvailability,
+    exceptions: tech.technicianExceptions,
+  };
+}
+
 /** Is the technician working (and not on a day off) for this whole time? */
 function worksAt(tech: TechnicianSchedule, start: Date, end: Date) {
   const date = ukDate(start);
@@ -95,7 +140,10 @@ function worksAt(tech: TechnicianSchedule, start: Date, end: Date) {
 
 @Injectable()
 export class BookingsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly mail: MailService,
+  ) {}
 
   // =========================================================================
   // Helpers
@@ -151,33 +199,57 @@ export class BookingsService {
   private async technicianSchedule(userId: number): Promise<TechnicianSchedule | null> {
     const tech = await this.prisma.technicianProfile.findUnique({
       where: { userId },
-      select: {
-        id: true,
-        approvalStatus: true,
-        technicianServices: { where: { isActive: true }, select: { serviceId: true, price: true } },
+      select: scheduleSelect(),
+    });
+    return tech ? toSchedule(tech) : null;
+  }
+
+  /**
+   * Approved technicians who would see this request in their portal right now
+   * (same rules as requests()): they get a "new booking request" email.
+   */
+  private async techniciansToNotify(booking: BookingWithRelations) {
+    const candidates = await this.prisma.technicianProfile.findMany({
+      where: {
+        approvalStatus: 'APPROVED',
+        user: { isActive: true },
+        technicianServices: { some: { serviceId: booking.serviceId, isActive: true } },
         technicianServiceAreas: {
-          where: { isActive: true },
-          select: { serviceArea: { select: { city: true } } },
-        },
-        technicianAvailability: {
-          where: { isAvailable: true },
-          select: { dayOfWeek: true, startTime: true, endTime: true },
-        },
-        technicianExceptions: {
-          where: { isAvailable: false, exceptionDate: { gte: new Date(Date.now() - 86_400_000) } },
-          select: { exceptionDate: true, startTime: true, endTime: true },
+          some: { isActive: true, serviceArea: { city: { equals: booking.address.city.trim(), mode: 'insensitive' } } },
         },
       },
+      select: { ...scheduleSelect(), firstName: true, user: { select: { email: true } } },
+      take: 50,
     });
-    if (!tech) return null;
 
+    const available = candidates.filter((t) => worksAt(toSchedule(t), booking.scheduledStart, booking.scheduledEnd));
+    if (available.length === 0) return [];
+
+    const busy = await this.prisma.booking.findMany({
+      where: {
+        technicianProfileId: { in: available.map((t) => t.id) },
+        status: { in: ACTIVE_STATUSES },
+        scheduledStart: { lt: booking.scheduledEnd },
+        scheduledEnd: { gt: booking.scheduledStart },
+      },
+      select: { technicianProfileId: true },
+    });
+    const busyIds = new Set(busy.map((b) => b.technicianProfileId));
+    return available.filter((t) => !busyIds.has(t.id));
+  }
+
+  /** Booking details for emails. Open requests only reveal the town and postcode area. */
+  private emailSummary(b: BookingWithRelations, fullAddress: boolean): BookingSummary {
+    const a = b.address;
     return {
-      id: tech.id,
-      approvalStatus: tech.approvalStatus,
-      services: new Map(tech.technicianServices.map((s) => [s.serviceId, Number(s.price)])),
-      cities: new Set(tech.technicianServiceAreas.map((a) => a.serviceArea.city.toLowerCase())),
-      availability: tech.technicianAvailability,
-      exceptions: tech.technicianExceptions,
+      reference: b.booking_reference,
+      service: b.service.name,
+      start: b.scheduledStart,
+      end: b.scheduledEnd,
+      location: fullAddress
+        ? [a.addressLine1, a.addressLine2, a.city, a.postalCode].filter(Boolean).join(', ')
+        : `${a.city}, ${postcodeArea(a.postalCode)}`,
+      description: b.description,
     };
   }
 
@@ -198,21 +270,29 @@ export class BookingsService {
   private async expireStaleRequests() {
     const stale = await this.prisma.booking.findMany({
       where: { status: BookingStatus.PENDING, technicianProfileId: null, scheduledStart: { lte: new Date() } },
-      select: { id: true },
+      include: bookingInclude,
     });
     if (stale.length === 0) return;
 
     const reason = 'No technician was available at this time.';
-    const ids = stale.map((b) => b.id);
-    await this.prisma.$transaction([
-      this.prisma.booking.updateMany({
-        where: { id: { in: ids }, status: BookingStatus.PENDING, technicianProfileId: null },
+    for (const booking of stale) {
+      // Conditional update: if two requests expire the same booking at once,
+      // only one "wins" (count === 1), so the customer gets exactly one email.
+      const { count } = await this.prisma.booking.updateMany({
+        where: { id: booking.id, status: BookingStatus.PENDING, technicianProfileId: null },
         data: { status: BookingStatus.CANCELLED, cancelledAt: new Date(), cancellationReason: reason },
-      }),
-      this.prisma.bookingStatusHistory.createMany({
-        data: ids.map((bookingId) => ({ bookingId, status: BookingStatus.CANCELLED, note: reason })),
-      }),
-    ]);
+      });
+      if (count !== 1) continue;
+
+      await this.prisma.bookingStatusHistory.create({
+        data: { bookingId: booking.id, status: BookingStatus.CANCELLED, note: reason },
+      });
+      const customer = booking.customerProfile.user;
+      this.mail.queue({
+        to: customer.email,
+        ...requestExpired(customer.name, this.emailSummary(booking, true), this.mail.link('/book')),
+      });
+    }
   }
 
   /**
@@ -491,6 +571,21 @@ export class BookingsService {
       return created;
     });
 
+    // Emails go out in the background, after the booking is safely saved.
+    const customer = booking.customerProfile.user;
+    this.mail.queue({
+      to: customer.email,
+      ...bookingRequestReceived(customer.name, this.emailSummary(booking, true), this.mail.link('/dashboard')),
+    });
+    const technicians = await this.techniciansToNotify(booking);
+    this.mail.queue(
+      ...technicians.map((t) => ({
+        to: t.user.email,
+        // Technicians only see the town + postcode area until they accept.
+        ...newBookingRequest(t.firstName, this.emailSummary(booking, false), this.mail.link('/technician/requests')),
+      })),
+    );
+
     return this.present(booking, user);
   }
 
@@ -545,6 +640,23 @@ export class BookingsService {
       { cancelledAt: new Date(), cancellationReason: note },
       note,
     );
+
+    // Tell whoever didn't do the cancelling.
+    const summary = this.emailSummary(booking, true);
+    const tech = booking.technicianProfile;
+    if (tech) {
+      this.mail.queue({
+        to: tech.user.email,
+        ...bookingCancelledForTechnician(tech.firstName, summary, note, this.mail.link('/technician/accepted')),
+      });
+    }
+    if (isAdmin) {
+      const customer = booking.customerProfile.user;
+      this.mail.queue({
+        to: customer.email,
+        ...bookingCancelledForCustomer(customer.name, summary, note, this.mail.link('/book')),
+      });
+    }
 
     return this.getOne(user, id);
   }
@@ -647,7 +759,25 @@ export class BookingsService {
       });
     });
 
-    return this.getOne(user, id);
+    const { booking } = await this.findForViewer(user, id);
+    this.notifyCustomer(booking, 'confirmed');
+    return this.present(booking, user);
+  }
+
+  /** Customer emails that name their technician (first name + initial only). */
+  private notifyCustomer(booking: BookingWithRelations, kind: 'confirmed' | 'completed') {
+    const tech = booking.technicianProfile;
+    if (!tech) return;
+    const customer = booking.customerProfile.user;
+    const techName = `${tech.firstName} ${tech.lastName.charAt(0)}.`;
+    const summary = this.emailSummary(booking, true);
+    const url = this.mail.link('/dashboard');
+    this.mail.queue({
+      to: customer.email,
+      ...(kind === 'confirmed'
+        ? bookingConfirmed(customer.name, summary, techName, url)
+        : jobCompleted(customer.name, summary, techName, url)),
+    });
   }
 
   /** Counts for the technician's sidebar badges. */
@@ -694,6 +824,7 @@ export class BookingsService {
       throw new BadRequestException('Only jobs in progress can be completed.');
     }
     await this.changeStatus(booking.id, BookingStatus.COMPLETED, user);
+    this.notifyCustomer(booking, 'completed');
     return this.getOne(user, id);
   }
 

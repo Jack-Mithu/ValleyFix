@@ -5,7 +5,8 @@ import { basename, extname, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { LocalStorage, S3Storage, type FileStorage } from './storage.js';
 
-export type TechnicianUploadType = 'identity' | 'profile';
+/** identity + profile: technician applications. job: before/after photos of a booking. */
+export type TechnicianUploadType = 'identity' | 'profile' | 'job';
 
 const CONTENT_TYPES: Record<string, string> = {
   '.pdf': 'application/pdf',
@@ -15,18 +16,30 @@ const CONTENT_TYPES: Record<string, string> = {
   '.webp': 'image/webp',
 };
 
-const RULES: Record<TechnicianUploadType, { folder: string; extensions: string[]; maxBytes: number; tooBig: string }> = {
+const RULES: Record<
+  TechnicianUploadType,
+  { folder: string; label: string; extensions: string[]; maxBytes: number; tooBig: string }
+> = {
   identity: {
     folder: 'identity',
+    label: 'identity document',
     extensions: ['.pdf', '.jpg', '.jpeg', '.png'],
     maxBytes: 5 * 1024 * 1024,
     tooBig: 'Identity documents must be 5 MB or smaller.',
   },
   profile: {
     folder: 'profiles',
+    label: 'profile picture',
     extensions: ['.jpg', '.jpeg', '.png', '.webp'],
     maxBytes: 3 * 1024 * 1024,
     tooBig: 'Profile pictures must be 3 MB or smaller.',
+  },
+  job: {
+    folder: 'jobs',
+    label: 'photo',
+    extensions: ['.jpg', '.jpeg', '.png', '.webp'],
+    maxBytes: 5 * 1024 * 1024,
+    tooBig: 'Photos must be 5 MB or smaller.',
   },
 };
 
@@ -52,7 +65,7 @@ function looksLike(extension: string, data: Buffer) {
 }
 
 // Only keys we generated ourselves can ever be read or deleted.
-const KEY = /^(identity|profiles)\/[0-9a-f-]{36}\.(pdf|png|jpe?g|webp)$/;
+const KEY = /^(identity|profiles|jobs)\/[0-9a-f-]{36}\.(pdf|png|jpe?g|webp)$/;
 
 @Injectable()
 export class UploadsService {
@@ -71,7 +84,7 @@ export class UploadsService {
         : new LocalStorage(resolve(process.cwd(), 'uploads', 'technicians'));
   }
 
-  /** Validates and stores a technician upload. Returns the key saved in the database. */
+  /** Validates and stores a technician upload (application files or job photos). Returns the key saved in the database. */
   async saveTechnicianFile(file: Express.Multer.File, type: TechnicianUploadType): Promise<{ key: string }> {
     if (!file || !Buffer.isBuffer(file.buffer)) {
       throw new BadRequestException('A valid file is required.');
@@ -81,7 +94,7 @@ export class UploadsService {
     const extension = extname(basename(file.originalname)).toLowerCase();
 
     if (!rules.extensions.includes(extension) || !looksLike(extension, file.buffer)) {
-      throw new BadRequestException(`Unsupported ${type} file format.`);
+      throw new BadRequestException(`Unsupported ${rules.label} format. Please use ${rules.extensions.join(', ')}.`);
     }
     if (file.size > rules.maxBytes) {
       throw new BadRequestException(rules.tooBig);

@@ -54,6 +54,10 @@ model User {
   auditLogs            AuditLog[]
   passwordResetTokens  PasswordResetToken[]
 
+  extraChargesRequested BookingExtraCharge[] @relation("ExtraChargeRequestedBy")
+  extraChargesAnswered  BookingExtraCharge[] @relation("ExtraChargeRespondedBy")
+  bookingPhotos         BookingPhoto[]
+
   @@index([roleId])
   @@map("users")
 }
@@ -334,6 +338,9 @@ model Booking {
   invoices      Invoice[]
   reviews       Review[]
 
+  extraCharges BookingExtraCharge[]
+  photos       BookingPhoto[]
+
   @@index([customerProfileId])
   @@index([serviceId])
   @@index([addressId])
@@ -357,6 +364,68 @@ enum BookingStatus {
   IN_PROGRESS
   COMPLETED
   CANCELLED
+}
+
+//--------EXTRA CHARGES------//
+// While a job is in progress the technician can ask for more money (materials
+// and/or extra labour). Nothing is added to the price until the customer
+// approves. At most one request per booking is PENDING at a time.
+enum ExtraChargeStatus {
+  PENDING // waiting for the customer
+  APPROVED // added to the price
+  DECLINED // customer said no
+  WITHDRAWN // technician took it back, or the job was cancelled
+}
+
+model BookingExtraCharge {
+  id            Int               @id @default(autoincrement())
+  bookingId     Int
+  requestedById Int
+  reason        String
+  materialsCost Decimal           @default(0) @db.Decimal(10, 2)
+  labourCost    Decimal           @default(0) @db.Decimal(10, 2)
+  status        ExtraChargeStatus @default(PENDING)
+
+  respondedAt   DateTime?
+  respondedById Int?
+  responseNote  String? // e.g. why the customer declined
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  booking     Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  requestedBy User    @relation("ExtraChargeRequestedBy", fields: [requestedById], references: [id], onDelete: Restrict)
+  respondedBy User?   @relation("ExtraChargeRespondedBy", fields: [respondedById], references: [id], onDelete: SetNull)
+
+  @@index([bookingId, status])
+  @@index([requestedById])
+  @@index([respondedById])
+  @@map("booking_extra_charges")
+}
+
+//--------BOOKING PHOTOS------//
+// Before / after pictures the technician takes during the job.
+enum BookingPhotoKind {
+  BEFORE
+  AFTER
+}
+
+model BookingPhoto {
+  id           Int              @id @default(autoincrement())
+  bookingId    Int
+  kind         BookingPhotoKind
+  fileKey      String // storage key, e.g. jobs/<uuid>.jpg (never a public URL)
+  caption      String?
+  uploadedById Int
+
+  createdAt DateTime @default(now())
+
+  booking    Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  uploadedBy User    @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@index([bookingId, kind])
+  @@index([uploadedById])
+  @@map("booking_photos")
 }
 
 //--------BOOKING STATUS HISTORY------//

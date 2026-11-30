@@ -11,8 +11,9 @@ import { randomInt } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { Role } from '../auth/roles.js';
 import type { AuthenticatedUser } from '../auth/jwt.strategy.js';
-import { BookingStatus } from '../generated/prisma/enums.js';
+import { BookingPhotoKind, BookingStatus, ExtraChargeStatus } from '../generated/prisma/enums.js';
 import type { Prisma } from '../generated/prisma/client.js';
+import { UploadsService } from '../uploads/uploads.service.js';
 import {
   addDays,
   dayOfWeek,
@@ -22,17 +23,25 @@ import {
   ukTime,
   ukToUtc,
 } from '../common/uk-time.js';
-import type { AvailabilityQueryDto, CreateBookingDto } from './dto/bookings.dto.js';
+import type {
+  AvailabilityQueryDto,
+  CreateBookingDto,
+  CreateExtraChargeDto,
+  UploadPhotoDto,
+} from './dto/bookings.dto.js';
 import { MailService } from '../mail/mail.service.js';
 import {
   bookingCancelledForCustomer,
   bookingCancelledForTechnician,
   bookingConfirmed,
   bookingRequestReceived,
+  extraChargeAnswered,
+  extraChargeRequested,
   jobCompleted,
   newBookingRequest,
   requestExpired,
   type BookingSummary,
+  type ExtraChargeSummary,
 } from '../mail/templates.js';
 
 /*
@@ -44,6 +53,10 @@ import {
  *  3. The first technician to accept gets the job (status CONFIRMED). Row
  *     locks make sure only one technician can win, and nobody is double-booked.
  *  4. Requests nobody accepted before their start time expire (CANCELLED).
+ *  5. While the job is IN_PROGRESS the technician can add before/after photos
+ *     and ask for an EXTRA CHARGE (materials / extra labour). It only counts
+ *     once the customer approves it; the job can't be completed while one is
+ *     still waiting. On completion finalPrice = booked price + approved extras.
  */
 
 // ---- Booking rules (one place to change them) ----
@@ -51,6 +64,10 @@ const SLOT_STEP_MINUTES = 60; // offer a start time every hour
 const MIN_NOTICE_MINUTES = 120; // bookings need 2 hours' notice
 const MAX_DAYS_AHEAD = 30; // and can be up to 30 days ahead
 const START_EARLY_MINUTES = 60; // a technician may start a job up to 1 hour early
+const MAX_EXTRA_CHARGE_REQUESTS = 10; // per booking, so customers aren't spammed
+const MAX_PHOTOS_PER_KIND = 10; // before photos and after photos, each
+
+const toPounds = (value: Prisma.Decimal | number) => Math.round(Number(value) * 100) / 100;
 
 // Bookings in these states hold a technician's time.
 const ACTIVE_STATUSES: BookingStatus[] = [
@@ -71,7 +88,46 @@ const bookingInclude = {
   customerProfile: {
     select: { userId: true, user: { select: { name: true, phone: true, email: true } } },
   },
+  extraCharges: {
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true,
+      reason: true,
+      materialsCost: true,
+      labourCost: true,
+      status: true,
+      createdAt: true,
+      respondedAt: true,
+      responseNote: true,
+    },
+  },
+  // Storage keys stay on the server; clients load photos by id.
+  photos: {
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, kind: true, caption: true, createdAt: true },
+  },
 } satisfies Prisma.BookingInclude;
+
+type ExtraChargeRow = BookingWithRelations['extraCharges'][number];
+
+const chargeTotal = (c: { materialsCost: Prisma.Decimal; labourCost: Prisma.Decimal }) =>
+  toPounds(Number(c.materialsCost) + Number(c.labourCost));
+
+const chargeSummary = (c: ExtraChargeRow): ExtraChargeSummary => ({
+  reason: c.reason,
+  materials: toPounds(c.materialsCost),
+  labour: toPounds(c.labourCost),
+  total: chargeTotal(c),
+});
+
+/** Booked price + every approved extra (what the customer will pay). */
+function priceOf(b: BookingWithRelations) {
+  const booked = toPounds(b.estimatedPrice);
+  const approvedExtras = toPounds(
+    b.extraCharges.filter((c) => c.status === ExtraChargeStatus.APPROVED).reduce((sum, c) => sum + chargeTotal(c), 0),
+  );
+  return { booked, approvedExtras, total: b.finalPrice !== null ? toPounds(b.finalPrice) : toPounds(booked + approvedExtras) };
+}
 
 type BookingWithRelations = Prisma.BookingGetPayload<{ include: typeof bookingInclude }>;
 
@@ -148,6 +204,7 @@ export class BookingsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly mail: MailService,
+    private readonly uploads: UploadsService,
   ) {}
 
   /**
@@ -440,6 +497,11 @@ export class BookingsService {
     const isRequestView = isTechnician && isOpenRequest;
     const now = Date.now();
     const startsAt = booking.scheduledStart.getTime();
+    const inProgress = booking.status === BookingStatus.IN_PROGRESS;
+    const isAssignedTech = isTechnician && !isRequestView && tech?.userId === viewer.id;
+    const isOwnerCustomer = isCustomer && booking.customerProfile.userId === viewer.id;
+    const waitingCharge = booking.extraCharges.some((c) => c.status === ExtraChargeStatus.PENDING);
+    const photoCount = (kind: BookingPhotoKind) => booking.photos.filter((p) => p.kind === kind).length;
 
     return {
       id: booking.id,
@@ -450,6 +512,22 @@ export class BookingsService {
       scheduledEnd: booking.scheduledEnd,
       description: booking.description,
       estimatedPrice: Number(booking.estimatedPrice),
+      // booked = agreed when accepted; total = booked + approved extra charges.
+      price: priceOf(booking),
+      extraCharges: isRequestView
+        ? []
+        : booking.extraCharges.map((c) => ({
+            id: c.id,
+            reason: c.reason,
+            materialsCost: toPounds(c.materialsCost),
+            labourCost: toPounds(c.labourCost),
+            total: chargeTotal(c),
+            status: c.status,
+            createdAt: c.createdAt,
+            respondedAt: c.respondedAt,
+            responseNote: c.responseNote,
+          })),
+      photos: isRequestView ? [] : booking.photos,
       // Before accepting, technicians see the town and postcode area only.
       address: isRequestView
         ? {
@@ -491,8 +569,21 @@ export class BookingsService {
           !isRequestView &&
           booking.status === BookingStatus.CONFIRMED &&
           now >= startsAt - START_EARLY_MINUTES * 60_000,
-        complete: isTechnician && booking.status === BookingStatus.IN_PROGRESS,
+        // Not while an extra charge is still waiting for the customer.
+        complete: isAssignedTech && inProgress && !waitingCharge,
+        requestExtraCharge:
+          isAssignedTech &&
+          inProgress &&
+          !waitingCharge &&
+          booking.extraCharges.length < MAX_EXTRA_CHARGE_REQUESTS,
+        withdrawExtraCharge: isAssignedTech && inProgress && waitingCharge,
+        respondToExtraCharge: isOwnerCustomer && inProgress && waitingCharge,
+        uploadBeforePhoto: isAssignedTech && inProgress && photoCount(BookingPhotoKind.BEFORE) < MAX_PHOTOS_PER_KIND,
+        uploadAfterPhoto: isAssignedTech && inProgress && photoCount(BookingPhotoKind.AFTER) < MAX_PHOTOS_PER_KIND,
+        deletePhotos: isAssignedTech && inProgress,
       },
+      // So clients can explain why "complete" is unavailable.
+      waitingForCustomer: inProgress && waitingCharge,
     };
   }
 
@@ -663,6 +754,11 @@ export class BookingsService {
       { cancelledAt: new Date(), cancellationReason: note },
       note,
     );
+    // A cancelled job can't take extra charges any more.
+    await this.prisma.bookingExtraCharge.updateMany({
+      where: { bookingId: booking.id, status: ExtraChargeStatus.PENDING },
+      data: { status: ExtraChargeStatus.WITHDRAWN },
+    });
 
     // Tell whoever didn't do the cancelling.
     const summary = this.emailSummary(booking, true);
@@ -843,11 +939,204 @@ export class BookingsService {
 
   async complete(user: AuthenticatedUser, id: number) {
     const booking = await this.assignedBooking(user, id);
-    if (booking.status !== BookingStatus.IN_PROGRESS) {
-      throw new BadRequestException('Only jobs in progress can be completed.');
-    }
-    await this.changeStatus(booking.id, BookingStatus.COMPLETED, user);
+
+    await this.prisma.$transaction(async (tx) => {
+      // Locked so a customer can't approve an extra charge at the same moment.
+      const status = await this.lockBooking(tx, id);
+      if (status !== BookingStatus.IN_PROGRESS) {
+        throw new BadRequestException('Only jobs in progress can be completed.');
+      }
+      const charges = await tx.bookingExtraCharge.findMany({
+        where: { bookingId: id, status: { in: [ExtraChargeStatus.PENDING, ExtraChargeStatus.APPROVED] } },
+        select: { status: true, materialsCost: true, labourCost: true },
+      });
+      if (charges.some((c) => c.status === ExtraChargeStatus.PENDING)) {
+        throw new ConflictException(
+          'The customer has not answered your extra cost request yet. Wait for their answer or withdraw it first.',
+        );
+      }
+      const extras = charges.reduce((sum, c) => sum + chargeTotal(c), 0);
+
+      await tx.booking.update({
+        where: { id },
+        data: { status: BookingStatus.COMPLETED, finalPrice: toPounds(Number(booking.estimatedPrice) + extras) },
+      });
+      await tx.bookingStatusHistory.create({
+        data: { bookingId: id, status: BookingStatus.COMPLETED, changedById: user.id },
+      });
+    });
+
     this.notifyCustomer(booking, 'completed');
+    return this.getOne(user, id);
+  }
+
+  /** Locks the booking row for this transaction and returns its current status. */
+  private async lockBooking(tx: Prisma.TransactionClient, id: number) {
+    const rows = await tx.$queryRaw<{ status: BookingStatus }[]>`
+      SELECT status FROM bookings WHERE id = ${id} FOR UPDATE`;
+    if (rows.length === 0) throw new NotFoundException('Booking not found.');
+    return rows[0].status;
+  }
+
+  // =========================================================================
+  // Extra charges: the technician asks, the customer approves or declines
+  // =========================================================================
+
+  async requestExtraCharge(user: AuthenticatedUser, id: number, dto: CreateExtraChargeDto) {
+    const booking = await this.assignedBooking(user, id);
+    const materials = toPounds(dto.materialsCost);
+    const labour = toPounds(dto.labourCost);
+    if (materials + labour <= 0) {
+      throw new BadRequestException('Enter a materials cost, a labour cost, or both.');
+    }
+
+    const charge = await this.prisma.$transaction(async (tx) => {
+      // The lock makes "only one waiting request" safe against double clicks.
+      if ((await this.lockBooking(tx, id)) !== BookingStatus.IN_PROGRESS) {
+        throw new BadRequestException('You can only ask for extra costs while the job is in progress.');
+      }
+      const existing = await tx.bookingExtraCharge.findMany({ where: { bookingId: id }, select: { status: true } });
+      if (existing.some((c) => c.status === ExtraChargeStatus.PENDING)) {
+        throw new ConflictException('You already have an extra cost waiting for the customer.');
+      }
+      if (existing.length >= MAX_EXTRA_CHARGE_REQUESTS) {
+        throw new BadRequestException('This job has reached the limit of extra cost requests. Please contact ValleyFix.');
+      }
+      return tx.bookingExtraCharge.create({
+        data: { bookingId: id, requestedById: user.id, reason: dto.reason, materialsCost: materials, labourCost: labour },
+        select: bookingInclude.extraCharges.select,
+      });
+    });
+
+    const tech = booking.technicianProfile!;
+    const customer = booking.customerProfile.user;
+    this.mail.queue({
+      to: customer.email,
+      ...extraChargeRequested(
+        customer.name,
+        this.emailSummary(booking, true),
+        `${tech.firstName} ${tech.lastName.charAt(0)}.`,
+        chargeSummary(charge),
+        toPounds(priceOf(booking).total + chargeTotal(charge)),
+        this.mail.link('/dashboard'),
+      ),
+    });
+
+    return this.getOne(user, id);
+  }
+
+  async withdrawExtraCharge(user: AuthenticatedUser, id: number, chargeId: number) {
+    await this.assignedBooking(user, id);
+    await this.prisma.$transaction(async (tx) => {
+      await this.lockBooking(tx, id);
+      const { count } = await tx.bookingExtraCharge.updateMany({
+        where: { id: chargeId, bookingId: id, status: ExtraChargeStatus.PENDING },
+        data: { status: ExtraChargeStatus.WITHDRAWN, respondedAt: new Date() },
+      });
+      if (count !== 1) throw new ConflictException('This request has already been answered or withdrawn.');
+    });
+    return this.getOne(user, id);
+  }
+
+  async respondToExtraCharge(user: AuthenticatedUser, id: number, chargeId: number, approve: boolean, note?: string) {
+    const { booking, isOwner } = await this.findForViewer(user, id);
+    // Only the customer who booked can agree to pay more.
+    if (!isOwner) throw new NotFoundException('Booking not found.');
+
+    const charge = await this.prisma.$transaction(async (tx) => {
+      // Locked so the technician can't complete or withdraw at the same moment.
+      if ((await this.lockBooking(tx, id)) !== BookingStatus.IN_PROGRESS) {
+        throw new BadRequestException('This job is no longer in progress.');
+      }
+      const { count } = await tx.bookingExtraCharge.updateMany({
+        where: { id: chargeId, bookingId: id, status: ExtraChargeStatus.PENDING },
+        data: {
+          status: approve ? ExtraChargeStatus.APPROVED : ExtraChargeStatus.DECLINED,
+          respondedAt: new Date(),
+          respondedById: user.id,
+          responseNote: approve ? null : note || null,
+        },
+      });
+      if (count !== 1) throw new ConflictException('This request has already been answered or withdrawn.');
+      return tx.bookingExtraCharge.findUniqueOrThrow({
+        where: { id: chargeId },
+        select: bookingInclude.extraCharges.select,
+      });
+    });
+
+    const tech = booking.technicianProfile;
+    if (tech) {
+      this.mail.queue({
+        to: tech.user.email,
+        ...extraChargeAnswered(
+          tech.firstName,
+          this.emailSummary(booking, true),
+          approve,
+          chargeSummary(charge),
+          charge.responseNote,
+          this.mail.link('/technician/pending'),
+        ),
+      });
+    }
+
+    return this.getOne(user, id);
+  }
+
+  // =========================================================================
+  // Before / after photos
+  // =========================================================================
+
+  async uploadPhoto(user: AuthenticatedUser, id: number, file: Express.Multer.File | undefined, dto: UploadPhotoDto) {
+    const booking = await this.assignedBooking(user, id);
+    if (booking.status !== BookingStatus.IN_PROGRESS) {
+      throw new BadRequestException('You can add photos while the job is in progress.');
+    }
+    if (!file) throw new BadRequestException('Please choose a photo.');
+
+    const kind = dto.kind === 'AFTER' ? BookingPhotoKind.AFTER : BookingPhotoKind.BEFORE;
+    if (booking.photos.filter((p) => p.kind === kind).length >= MAX_PHOTOS_PER_KIND) {
+      throw new BadRequestException(`You can add up to ${MAX_PHOTOS_PER_KIND} ${kind.toLowerCase()} photos.`);
+    }
+
+    const { key } = await this.uploads.saveTechnicianFile(file, 'job');
+    try {
+      await this.prisma.bookingPhoto.create({
+        data: { bookingId: id, kind, fileKey: key, caption: dto.caption || null, uploadedById: user.id },
+      });
+    } catch (error) {
+      // Don't leave an orphaned file behind.
+      await this.uploads.delete(key).catch(() => undefined);
+      throw error;
+    }
+    return this.getOne(user, id);
+  }
+
+  /** Streams a photo to the customer, the assigned technician or an admin. */
+  async openPhoto(user: AuthenticatedUser, id: number, photoId: number) {
+    await this.findForViewer(user, id);
+    const photo = await this.prisma.bookingPhoto.findFirst({
+      where: { id: photoId, bookingId: id },
+      select: { fileKey: true },
+    });
+    if (!photo) throw new NotFoundException('Photo not found.');
+    return this.uploads.open(photo.fileKey);
+  }
+
+  async deletePhoto(user: AuthenticatedUser, id: number, photoId: number) {
+    const booking = await this.assignedBooking(user, id);
+    if (booking.status !== BookingStatus.IN_PROGRESS) {
+      throw new BadRequestException('Photos can only be removed while the job is in progress.');
+    }
+    const photo = await this.prisma.bookingPhoto.findFirst({
+      where: { id: photoId, bookingId: id },
+      select: { id: true, fileKey: true },
+    });
+    if (!photo) throw new NotFoundException('Photo not found.');
+
+    await this.prisma.bookingPhoto.delete({ where: { id: photo.id } });
+    await this.uploads.delete(photo.fileKey).catch((error: unknown) => {
+      this.logger.warn(`Could not delete photo file ${photo.fileKey}: ${error instanceof Error ? error.message : error}`);
+    });
     return this.getOne(user, id);
   }
 

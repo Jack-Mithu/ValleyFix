@@ -273,3 +273,66 @@ export const passwordChanged = (name: string, url: string) =>
     cta: { label: "Wasn't me: reset my password", url },
     footnote: "If you didn't change it, reset your password straight away and contact ValleyFix support.",
   });
+
+// ---------------------------------------------------------------------------
+// Extra charges during a job
+// ---------------------------------------------------------------------------
+
+export type ExtraChargeSummary = { reason: string; materials: number; labour: number; total: number };
+
+export const money = (value: number) =>
+  new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' }).format(value);
+
+function chargeDetails(c: ExtraChargeSummary): [string, string][] {
+  return [
+    ['Reason', c.reason],
+    ...(c.materials > 0 ? ([['Materials', money(c.materials)]] as [string, string][]) : []),
+    ...(c.labour > 0 ? ([['Extra labour', money(c.labour)]] as [string, string][]) : []),
+    ['Extra cost', money(c.total)],
+  ];
+}
+
+/** To the customer: please approve or decline. */
+export const extraChargeRequested = (
+  name: string,
+  b: BookingSummary,
+  technician: string,
+  charge: ExtraChargeSummary,
+  newTotal: number,
+  url: string,
+) =>
+  render({
+    subject: `Please approve an extra cost of ${money(charge.total)} (${b.reference})`,
+    heading: 'Your technician needs your approval',
+    greeting: hi(name),
+    paragraphs: [
+      `${technician} has found that your job needs more than was booked and is asking for an extra ${money(charge.total)}.`,
+      `If you approve, your new total will be ${money(newTotal)}. Nothing is added unless you approve it.`,
+    ],
+    details: [...bookingDetails(b), ...chargeDetails(charge)],
+    cta: { label: 'Review the request', url },
+    footnote: 'Not sure? Talk to your technician before deciding. You can decline and the job continues at the booked price.',
+  });
+
+/** To the technician: the customer answered. */
+export const extraChargeAnswered = (
+  name: string,
+  b: BookingSummary,
+  approved: boolean,
+  charge: ExtraChargeSummary,
+  note: string | null,
+  url: string,
+) =>
+  render({
+    subject: `Extra cost ${approved ? 'approved' : 'declined'} (${b.reference})`,
+    heading: approved ? 'The customer approved the extra cost' : 'The customer declined the extra cost',
+    greeting: hi(name),
+    paragraphs: [
+      approved
+        ? `The extra ${money(charge.total)} has been added to the job price.`
+        : `The extra ${money(charge.total)} was not approved. Please continue at the agreed price, or talk to the customer.`,
+      ...(note ? [`Customer's note: ${note}`] : []),
+    ],
+    details: [...bookingDetails(b), ...chargeDetails(charge)],
+    cta: { label: 'Open the job', url },
+  });
